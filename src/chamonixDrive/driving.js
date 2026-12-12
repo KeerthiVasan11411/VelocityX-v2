@@ -1436,11 +1436,8 @@ let selectedCar = VEHICLES[0].id;
     `;
     document.head.appendChild(mobileStyle);
 
-document.body.appendChild(touch);
-
-    const style = document.createElement("style");
-
-    style.textContent = `
+    // VX_MOBILE_CLEANUP_V1: preserve legacy CSS with one fewer style tag.
+    mobileStyle.textContent += `
         #drive-touch {
             position: fixed;
             bottom: 8px;
@@ -1464,7 +1461,9 @@ document.body.appendChild(touch);
 
     `;
 
-    document.head.appendChild(style);
+document.body.appendChild(touch);
+
+
 
     const pressed = (...codes) =>
         codes.some(code => keys.has(code));
@@ -1594,17 +1593,7 @@ const heldPointers = new Map();
         keyboardHeld.clear();
         releaseTouch();
         keys.clear();
-        driftActive = false;
-        driftBlend = 0;
-        driftDirection = 0;
-        driftSide = 0;
-        driftConsumed = false;
-        driftNeutralTime = 0;
-        driftCounterTime = 0;
-        driftSlipFactor = 1;
-        brakeHoldTime = 0;
-        wasBrake = false;
-        wasHandbrake = false;
+        resetTransientDrivingState();
     }
 
     for (const button of touchButtons) {
@@ -1733,6 +1722,7 @@ button.addEventListener("dragstart", event => {
             return;
         }
         vxApplyFingers();
+        vxSyncFromPhysicalTouches(event);
     }, { capture: true, passive: false });
 
     window.addEventListener('touchend', event => {
@@ -1763,7 +1753,7 @@ button.addEventListener("dragstart", event => {
             if (!physical.has(id) && !vxCancelGrace.has(id)) vxStopFinger(id);
         }
     }
-    window.addEventListener('touchmove', vxSyncFromPhysicalTouches, { capture: true, passive: true });
+
 
     const vxGestureStyle = document.createElement('style');
     vxGestureStyle.textContent =
