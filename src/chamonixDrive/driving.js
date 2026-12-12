@@ -1518,7 +1518,6 @@ const heldPointers = new Map();
         return (
             active &&
             !parked &&
-            !race?.locked &&
             !touch.hidden &&
             !document.hidden &&
             !document.body.classList.contains("vx-menu-open")
@@ -2153,7 +2152,7 @@ function removeCurrentVehicle() {
     function physicsStep() {
         capturePreviousPhysicsState();
         if (race?.locked) {
-            if (keys.size || heldPointers.size || keyboardHeld.size) resetAllInputs();
+            /* VX_CONTINUOUS_TOUCH_V4: retain held inputs during temporary race locks; forces remain disabled below. */
             steering = 0;
             for (let i = 0; i < 4; i++) {
                 controller.setWheelSteering(i, 0);
