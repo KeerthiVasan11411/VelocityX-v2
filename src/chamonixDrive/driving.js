@@ -996,7 +996,7 @@ function clearOrbitMomentum() {
     }
     function recoverTrack() {
         if(!active || !body || parked || parkingAnimation || race?.locked || !recoveryPose) return;
-        resetAllInputs();
+        resetTransientDrivingState();
         recoverMobility(recoveryPose);
         race?.onRecovery(body.translation(),recoveryPose.token);
         accumulator=0;
@@ -1575,7 +1575,22 @@ const heldPointers = new Map();
         }
     }
 
+    function resetTransientDrivingState() {
+        driftActive = false;
+        driftBlend = 0;
+        driftDirection = 0;
+        driftSide = 0;
+        driftConsumed = false;
+        driftNeutralTime = 0;
+        driftCounterTime = 0;
+        driftSlipFactor = 1;
+        brakeHoldTime = 0;
+        wasBrake = false;
+        wasHandbrake = false;
+    }
+
     function resetAllInputs() {
+        vxReleaseAllFingers();
         keyboardHeld.clear();
         releaseTouch();
         keys.clear();
@@ -1643,100 +1658,121 @@ button.addEventListener("dragstart", event => {
         });
     }
 
-    // VX_TOUCH_RELIABILITY_V3
-    // Dedicated native multi-touch tracking for mobile browsers.
+    // VX_MULTITOUCH_V7
+    // One capture-phase touch controller owns all five driving buttons.
+    // Finger identity is independent of move target, so steering/pedal holds coexist.
+    const vxFingers = new Map();
+    const vxCancelGrace = new Map();
+    const vxPrefix = 'vx-touch:';
+    const vxFingerId = identifier => vxPrefix + identifier;
 
-    const vxTouchId = id => "touch:" + id;
+    function vxApplyFingers() {
+        const eligible = canUseTouch();
+        for (const [id, btn] of vxFingers) {
+            if (!eligible) break;
+            if (heldPointers.get(id) !== btn) heldPointers.set(id, btn);
+        }
+        if (!eligible) return;
+        for (const btn of touchButtons) {
+            syncInput(btn.dataset.key);
+            syncButton(btn);
+        }
+    }
 
-    function vxReleaseFinger(identifier) {
-        releasePointer(vxTouchId(identifier));
+    function vxCancelGraceEnd(id) {
+        const timer = vxCancelGrace.get(id);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            vxCancelGrace.delete(id);
+        }
+    }
+
+    function vxStopFinger(id) {
+        vxCancelGraceEnd(id);
+        vxFingers.delete(id);
+        releasePointer(id);
     }
 
     function vxReleaseAllFingers() {
-        for (const id of Array.from(heldPointers.keys())) {
-            if (typeof id === "string" && id.startsWith("touch:")) {
-                releasePointer(id);
-            }
+        for (const id of Array.from(vxFingers.keys())) vxStopFinger(id);
+    }
+
+    function vxButtonAt(x, y) {
+        // Hit-test button rectangles instead of relying on SVG/event targets.
+        for (const btn of touchButtons) {
+            const r = btn.getBoundingClientRect();
+            if (x >= r.left - 3 && x <= r.right + 3 &&
+                y >= r.top - 3 && y <= r.bottom + 3) return btn;
         }
+        return null;
     }
 
-    for (const button of touchButtons) {
-
-        button.addEventListener("touchstart", event => {
-
-            if (!canUseTouch()) return;
-
-            if (event.cancelable) event.preventDefault();
-            event.stopPropagation();
-
-            for (const finger of event.changedTouches) {
-
-                const id = vxTouchId(finger.identifier);
-
-                releasePointer(id);
-
-                heldPointers.set(id, button);
-                syncInput(button.dataset.key);
-                syncButton(button);
-            }
-
-        }, { passive: false });
-
-    }
-
-    function vxEndFingers(event) {
-
+    window.addEventListener('touchstart', event => {
+        if (!canUseTouch()) return;
+        let consumed = false;
         for (const finger of event.changedTouches) {
-            vxReleaseFinger(finger.identifier);
+            const btn = vxButtonAt(finger.clientX, finger.clientY);
+            if (!btn) continue;
+            consumed = true;
+            const id = vxFingerId(finger.identifier);
+            vxStopFinger(id);
+            vxFingers.set(id, btn);
+            heldPointers.set(id, btn);
         }
-
-        if (event.cancelable &&
-            Array.from(event.changedTouches).some(
-                finger => !Array.from(heldPointers.keys()).includes(
-                    vxTouchId(finger.identifier)
-                )
-            ) &&
-            event.target?.closest?.("#drive-touch")) {
-            event.preventDefault();
+        if (consumed) {
+            if (event.cancelable) event.preventDefault();
+            vxApplyFingers();
         }
-    }
+    }, { capture: true, passive: false });
 
-    window.addEventListener(
-        "touchend",
-        vxEndFingers,
-        { capture: true, passive: false }
-    );
-
-    window.addEventListener(
-        "touchcancel",
-        vxEndFingers,
-        { capture: true, passive: false }
-    );
-
-    // Reconcile active fingers to clear orphaned inputs.
-    window.addEventListener("touchmove", event => {
-
+    window.addEventListener('touchmove', event => {
+        if (!vxFingers.size) return;
+        if (event.cancelable) event.preventDefault();
         if (!canUseTouch()) {
             vxReleaseAllFingers();
             return;
         }
+        vxApplyFingers();
+    }, { capture: true, passive: false });
 
-        const activeIds = new Set(
-            Array.from(event.touches,
-                finger => vxTouchId(finger.identifier))
-        );
-
-        for (const id of Array.from(heldPointers.keys())) {
-
-            if (typeof id === "string" &&
-                id.startsWith("touch:") &&
-                !activeIds.has(id)) {
-
-                releasePointer(id);
-            }
+    window.addEventListener('touchend', event => {
+        let consumed = false;
+        for (const finger of event.changedTouches) {
+            const id = vxFingerId(finger.identifier);
+            if (!vxFingers.has(id)) continue;
+            consumed = true;
+            vxStopFinger(id);
         }
+        if (consumed && event.cancelable) event.preventDefault();
+    }, { capture: true, passive: false });
 
-    }, { capture: true, passive: true });
+    window.addEventListener('touchcancel', event => {
+        for (const finger of event.changedTouches) {
+            const id = vxFingerId(finger.identifier);
+            if (!vxFingers.has(id)) continue;
+            vxCancelGraceEnd(id);
+            vxCancelGrace.set(id, setTimeout(() => vxStopFinger(id), 240));
+        }
+        if (event.cancelable && vxFingers.size) event.preventDefault();
+    }, { capture: true, passive: false });
+
+    function vxSyncFromPhysicalTouches(event) {
+        if (!vxFingers.size) return;
+        const physical = new Set(Array.from(event.touches, t => vxFingerId(t.identifier)));
+        for (const id of vxFingers.keys()) {
+            if (!physical.has(id) && !vxCancelGrace.has(id)) vxStopFinger(id);
+        }
+    }
+    window.addEventListener('touchmove', vxSyncFromPhysicalTouches, { capture: true, passive: true });
+
+    const vxGestureStyle = document.createElement('style');
+    vxGestureStyle.textContent =
+        'html.vx-driving-touch-active,html.vx-driving-touch-active body{' +
+        'touch-action:none!important;overscroll-behavior:none!important;}' +
+        'html.vx-driving-touch-active #drive-touch,' +
+        'html.vx-driving-touch-active #drive-touch *{' +
+        'touch-action:none!important;-webkit-user-select:none!important;user-select:none!important;}';
+    document.head.appendChild(vxGestureStyle);
 
     window.addEventListener("pointerup", event => {
         releasePointer(event.pointerId);
@@ -1778,9 +1814,6 @@ button.addEventListener("dragstart", event => {
         resetAllInputs
     );
 
-    touch.addEventListener("touchmove", event => {
-        if (event.cancelable) event.preventDefault();
-    }, { passive: false });
 
     touch.addEventListener("contextmenu", event => {
         event.preventDefault();
@@ -2029,6 +2062,7 @@ function removeCurrentVehicle() {
         effects?.hide();
 
         active = false;
+        document.documentElement.classList.remove("vx-driving-touch-active");
 
         resetAllInputs();
 
@@ -2747,6 +2781,9 @@ function removeCurrentVehicle() {
     function update(dt) {
 
         if (!active || !vehicle || !body) return;
+        document.documentElement.classList.toggle('vx-driving-touch-active', canUseTouch());
+        if (!canUseTouch() && vxFingers.size) vxReleaseAllFingers();
+        vxApplyFingers();
         if (updateParkingAnimation(dt)) return;
 
 
